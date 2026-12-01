@@ -1,0 +1,19 @@
+# Argo CD project: limits what the apps in it may deploy, and where.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-demos
+  namespace: argocd
+spec:
+  description: Demo workloads deployed by GitOps
+  sourceRepos:
+    - https://github.com/dhramns/k8s-gitops-platform.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: excuses-*
+  clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+  namespaceResourceBlacklist:
+    - group: ''
+      kind: ResourceQuota

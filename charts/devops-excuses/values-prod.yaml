@@ -1,0 +1,30 @@
+env:
+  APP_ENV: prod
+  LOG_LEVEL: WARNING
+
+autoscaling:
+  minReplicas: 3
+  maxReplicas: 10
+
+podDisruptionBudget:
+  minAvailable: 2
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: excuses.example.com
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+  tls:
+    - secretName: excuses-tls
+      hosts: [excuses.example.com]
+
+serviceMonitor:
+  enabled: true

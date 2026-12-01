@@ -1,0 +1,164 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/devops-excuses
+
+jobs:
+  app:
+    name: App lint + tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: app/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: pytest
+
+  chart:
+    name: Helm lint + schema validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint charts/devops-excuses --strict
+      - run: helm lint charts/devops-excuses --strict -f charts/devops-excuses/values-prod.yaml
+      - name: kubeconform (default + prod values)
+        run: |
+          for values in values.yaml values-prod.yaml; do
+            helm template t charts/devops-excuses -f "charts/devops-excuses/$values" \
+              | docker run -i --rm ghcr.io/yannh/kubeconform:latest \
+                  -strict -summary -ignore-missing-schemas -kubernetes-version 1.30.0
+          done
+
+  image:
+    name: Build + scan image
+    runs-on: ubuntu-latest
+    needs: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          load: true
+          tags: devops-excuses:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Trivy scan (fail on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: devops-excuses:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - run: docker save devops-excuses:ci -o image.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: image.tar
+          retention-days: 1
+
+  deploy-kind:
+    name: Deploy to kind + smoke test
+    runs-on: ubuntu-latest
+    needs: [image, chart]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ci
+
+      - name: Load image into kind
+        run: |
+          docker load -i image.tar
+          kind load docker-image devops-excuses:ci --name ci
+
+      - name: helm install
+        run: |
+          helm install excuses charts/devops-excuses \
+            --namespace excuses --create-namespace \
+            --set image.repository=devops-excuses --set image.tag=ci --set image.pullPolicy=Never \
+            --wait --timeout 3m
+
+      - name: helm test (in-cluster smoke test)
+        run: helm test excuses -n excuses --logs
+
+      # Zero-downtime check: an in-cluster client hammers the Service for 60s
+      # while a config change forces a rolling restart. Any failed request fails CI.
+      - name: Rolling update keeps serving
+        run: |
+          kubectl -n excuses run probe --image=curlimages/curl:8.10.1 --restart=Never \
+            --labels="excuses-devops-excuses-client=true" --command -- sh -c '
+              end=$(( $(date +%s) + 60 )); ok=0; fail=0
+              while [ "$(date +%s)" -lt "$end" ]; do
+                if curl -fsS -o /dev/null --max-time 2 http://excuses-devops-excuses/api/excuse; then ok=$((ok+1)); else fail=$((fail+1)); fi
+                sleep 0.2
+              done
+              echo "ok=$ok fail=$fail"; [ "$fail" -eq 0 ]'
+          kubectl -n excuses wait --for=condition=Ready pod/probe --timeout=60s
+          helm upgrade excuses charts/devops-excuses -n excuses --reuse-values \
+            --set env.APP_ENV=ci-upgraded --wait --timeout 3m
+          kubectl -n excuses wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=120s
+          kubectl -n excuses logs probe
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get all -n excuses
+          kubectl describe pods -n excuses
+          kubectl logs -n excuses -l app.kubernetes.io/name=devops-excuses --tail=100
+
+  publish:
+    name: Push to GHCR
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: deploy-kind
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: app
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          provenance: true
+          sbom: true

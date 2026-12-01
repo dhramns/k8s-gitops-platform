@@ -1,0 +1,8 @@
+DevOps Excuses API is deployed as {{ include "excuses.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "excuses.fullname" . }} 8080:{{ .Values.service.port }}
+  curl http://localhost:8080/api/excuse
+
+Run the built-in smoke test:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}

@@ -1,0 +1,85 @@
+# Defaults are deliberately production-shaped: 2+ replicas, probes, limits,
+# locked-down security context, PDB and a default-deny NetworkPolicy.
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/dhramns/devops-excuses
+  tag: ""          # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+env:
+  APP_ENV: dev
+  LOG_LEVEL: INFO
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: /metrics/
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  host: excuses.example.com
+  tls: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 192Mi   # no CPU limit on purpose: avoids throttling, requests drive scheduling
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Namespaces allowed to reach the app (e.g. the ingress controller).
+  allowFromNamespaces:
+    - ingress-nginx
+
+serviceMonitor:
+  enabled: false   # requires the Prometheus Operator CRDs
+  interval: 30s
+
+topologySpread: true
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

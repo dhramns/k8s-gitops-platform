@@ -1,0 +1,48 @@
+# One ApplicationSet renders an Argo CD Application per environment.
+# dev tracks main automatically; prod is pinned to a release tag and
+# needs a manual sync, which is the "approval" step in a GitOps world.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: devops-excuses
+  namespace: argocd
+spec:
+  goTemplate: true
+  generators:
+    - list:
+        elements:
+          - env: dev
+            revision: main
+            valuesFile: values.yaml
+            autoSync: true
+          - env: prod
+            revision: v1.0.0
+            valuesFile: values-prod.yaml
+            autoSync: false
+  template:
+    metadata:
+      name: 'excuses-{{ .env }}'
+    spec:
+      project: platform-demos
+      source:
+        repoURL: https://github.com/dhramns/k8s-gitops-platform.git
+        targetRevision: '{{ .revision }}'
+        path: charts/devops-excuses
+        helm:
+          valueFiles:
+            - '{{ .valuesFile }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: 'excuses-{{ .env }}'
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
+  templatePatch: |
+    {{- if .autoSync }}
+    spec:
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+    {{- end }}
